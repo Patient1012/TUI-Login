@@ -24,6 +24,10 @@ int auth_open_session(AuthSession *session, char *err, size_t err_size);
 /* Close the PAM session and release credentials. Safe to call once. */
 void auth_close_session(AuthSession *session);
 
+/* Apply environment variables set by PAM modules (for example pam_systemd)
+ * to the current process. Call after auth_open_session, before launching. */
+void auth_apply_env(AuthSession *session);
+
 /* Return the authenticated username, or NULL. */
 const char *auth_username(const AuthSession *session);
 

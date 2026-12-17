@@ -213,7 +213,7 @@ UiAction ui_run(const SessionList *sessions, UiResult *result,
         if (box_w < 30) {
             box_w = cols - 2;
         }
-        box_h = 14;
+        box_h = 15;
         if (box_h > rows - 2) {
             box_h = rows - 2;
         }
@@ -323,7 +323,7 @@ UiAction ui_run(const SessionList *sessions, UiResult *result,
 
         /* Status/error line */
         {
-            int srow = top + box_h - 1;
+            int srow = top + box_h - 2;
             if (srow >= rows) {
                 srow = rows - 1;
             }

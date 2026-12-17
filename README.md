@@ -13,8 +13,12 @@ Current implementation includes:
 - PAM authentication and PAM session open/close
 - Basic session launch as the authenticated user (privilege drop + exec)
 
+PAM modules that create a logind session (for example `pam_systemd.so`) can
+export `XDG_SESSION_ID` and `XDG_RUNTIME_DIR`; those variables are imported
+into the launched session environment.
+
 Not yet complete / limitations:
-- No systemd-logind DBus session registration (PAM modules may handle some cases, but explicit logind integration is still TODO)
+- No direct systemd-logind DBus session registration (logind is handled through PAM modules when configured that way)
 - No VT management / display-manager service integration
 - Minimal environment setup for launched sessions
 - Should be tested manually on a Linux VT before any real use

@@ -207,6 +207,27 @@ void auth_close_session(AuthSession *session) {
     }
 }
 
+void auth_apply_env(AuthSession *session) {
+    char **env;
+    if (session == NULL || session->pamh == NULL) {
+        return;
+    }
+    env = pam_getenvlist(session->pamh);
+    if (env == NULL) {
+        return;
+    }
+    for (int i = 0; env[i] != NULL; i++) {
+        char *eq = strchr(env[i], '=');
+        if (eq != NULL) {
+            *eq = '\0';
+            (void)setenv(env[i], eq + 1, 1);
+            *eq = '=';
+        }
+        free(env[i]);
+    }
+    free(env);
+}
+
 const char *auth_username(const AuthSession *session) {
     if (session == NULL) {
         return NULL;

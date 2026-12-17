@@ -63,7 +63,12 @@ static void build_env(const struct passwd *pw, const Session *session) {
     (void)setenv("USER", pw->pw_name, 1);
     (void)setenv("LOGNAME", pw->pw_name, 1);
     (void)setenv("SHELL", (pw->pw_shell && pw->pw_shell[0]) ? pw->pw_shell : "/bin/sh", 1);
-    (void)setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
+    (void)setenv("XDG_SESSION_DESKTOP", (session != NULL && session->name[0]) ? session->name : "", 1);
+    /* Preserve PATH from the inherited environment (possibly updated by PAM)
+     * and fall back to a sane default when it is unset. */
+    if (getenv("PATH") == NULL) {
+        (void)setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
+    }
     if (session != NULL) {
         if (session->type == SESSION_WAYLAND) {
             (void)setenv("XDG_SESSION_TYPE", "wayland", 1);
@@ -311,6 +316,10 @@ int main(void) {
                 auth_end(auth);
                 continue;
             }
+
+            /* Pick up environment variables exported by PAM modules such as
+             * pam_systemd (XDG_RUNTIME_DIR, XDG_SESSION_ID, etc.). */
+            auth_apply_env(auth);
 
             /* Leave ncurses mode while the session runs. */
             ui_shutdown();
