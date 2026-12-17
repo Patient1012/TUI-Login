@@ -1,0 +1,263 @@
+#include "auth.h"
+#include "config.h"
+#include "sessions.h"
+#include "ui.h"
+
+#include <errno.h>
+#include <grp.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void wipe_memory(void *p, size_t len) {
+    volatile unsigned char *vp = (volatile unsigned char *)p;
+    while (len > 0) {
+        *vp = 0;
+        vp++;
+        len--;
+    }
+}
+
+static void set_status(char *status, size_t size, const char *msg) {
+    if (status == NULL || size == 0) {
+        return;
+    }
+    if (msg == NULL) {
+        status[0] = '\0';
+        return;
+    }
+    snprintf(status, size, "%s", msg);
+}
+
+static int drop_privileges(const struct passwd *pw) {
+    if (pw == NULL) {
+        return -1;
+    }
+    if (initgroups(pw->pw_name, pw->pw_gid) != 0) {
+        return -1;
+    }
+    if (setgid(pw->pw_gid) != 0) {
+        return -1;
+    }
+    if (setuid(pw->pw_uid) != 0) {
+        return -1;
+    }
+    /* Verify we cannot regain privileges. */
+    if (setuid(0) == 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static void build_env(const struct passwd *pw, const Session *session) {
+    /* Minimal environment for the user session. */
+    if (pw == NULL) {
+        return;
+    }
+    (void)setenv("HOME", pw->pw_dir ? pw->pw_dir : "/", 1);
+    (void)setenv("USER", pw->pw_name, 1);
+    (void)setenv("LOGNAME", pw->pw_name, 1);
+    (void)setenv("SHELL", (pw->pw_shell && pw->pw_shell[0]) ? pw->pw_shell : "/bin/sh", 1);
+    (void)setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
+    if (session != NULL) {
+        if (session->type == SESSION_WAYLAND) {
+            (void)setenv("XDG_SESSION_TYPE", "wayland", 1);
+        }
+        else {
+            (void)setenv("XDG_SESSION_TYPE", "x11", 1);
+        }
+    }
+}
+
+/*
+ * Launch the selected session as the authenticated user.
+ * Returns 0 if the session process was launched and reaped, -1 on error.
+ * This is a minimal implementation: it forks, drops privileges, and execs
+ * the session command via the user's shell. A full display manager would
+ * also handle VT allocation and logind session registration.
+ */
+static int launch_session(const Session *session, const char *username,
+                          char *status, size_t status_size) {
+    struct passwd *pw;
+    pid_t pid;
+    int wstatus;
+
+    if (session == NULL || username == NULL) {
+        set_status(status, status_size, "No session selected");
+        return -1;
+    }
+
+    pw = getpwnam(username);
+    if (pw == NULL) {
+        set_status(status, status_size, "User account not found");
+        return -1;
+    }
+
+    pid = fork();
+    if (pid < 0) {
+        set_status(status, status_size, "Failed to fork session process");
+        return -1;
+    }
+
+    if (pid == 0) {
+        /* Child: create a new session and drop privileges. */
+        const char *shell;
+        (void)setsid();
+
+        if (chdir(pw->pw_dir ? pw->pw_dir : "/") != 0) {
+            /* Non-fatal; continue with / as fallback. */
+            (void)chdir("/");
+        }
+
+        build_env(pw, session);
+
+        if (drop_privileges(pw) != 0) {
+            _exit(127);
+        }
+
+        shell = (pw->pw_shell && pw->pw_shell[0]) ? pw->pw_shell : "/bin/sh";
+        /* Exec the session command from the trusted desktop entry via the shell.
+         * The command is not user-controlled input. */
+        execl(shell, shell, "-l", "-c", session->exec, (char *)NULL);
+        _exit(127);
+    }
+
+    /* Parent: wait for the session to exit. */
+    while (waitpid(pid, &wstatus, 0) < 0) {
+        if (errno != EINTR) {
+            set_status(status, status_size, "Failed while waiting for session");
+            return -1;
+        }
+    }
+
+    if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) {
+        set_status(status, status_size, "Session ended");
+        return 0;
+    }
+
+    if (WIFEXITED(wstatus)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Session exited with code %d", WEXITSTATUS(wstatus));
+        set_status(status, status_size, msg);
+    }
+    else if (WIFSIGNALED(wstatus)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Session terminated by signal %d", WTERMSIG(wstatus));
+        set_status(status, status_size, msg);
+    }
+    else {
+        set_status(status, status_size, "Session ended");
+    }
+    return 0;
+}
+
+int main(void) {
+    SessionList sessions;
+    char saved_username[64];
+    char status[256];
+    UiResult result;
+    UiAction action;
+
+    set_status(status, sizeof(status), "");
+
+    if (sessions_discover(&sessions) != 0) {
+        /* Non-fatal: we can still show the UI with no sessions. */
+        sessions.items = NULL;
+        sessions.count = 0;
+        sessions.capacity = 0;
+        set_status(status, sizeof(status), "Could not read session list");
+    }
+
+    if (config_load_username(saved_username, sizeof(saved_username)) != 0) {
+        saved_username[0] = '\0';
+    }
+
+    if (ui_init() != 0) {
+        fprintf(stderr, "tuilogin: failed to initialize terminal UI\n");
+        sessions_free(&sessions);
+        return 1;
+    }
+
+    for (;;) {
+        action = ui_run(&sessions, &result, saved_username, status[0] ? status : NULL);
+        if (action == UI_ACTION_QUIT) {
+            break;
+        }
+
+        if (action == UI_ACTION_LOGIN) {
+            AuthSession *auth = NULL;
+            char err[128] = {0};
+            const Session *chosen = NULL;
+
+            if (sessions.count > 0 && result.session_index >= 0 &&
+                (size_t)result.session_index < sessions.count) {
+                chosen = &sessions.items[result.session_index];
+            }
+
+            if (chosen == NULL) {
+                set_status(status, sizeof(status), "No desktop session available");
+                wipe_memory(result.password, sizeof(result.password));
+                continue;
+            }
+
+            if (auth_begin("tuilogin", result.username, result.password, &auth, err, sizeof(err)) != 0) {
+                if (err[0] != '\0') {
+                    set_status(status, sizeof(status), err);
+                }
+                else {
+                    set_status(status, sizeof(status), "Authentication failed");
+                }
+                wipe_memory(result.password, sizeof(result.password));
+                continue;
+            }
+
+            /* Save username only after successful authentication. */
+            (void)config_save_username(result.username);
+            snprintf(saved_username, sizeof(saved_username), "%s", result.username);
+
+            /* Password no longer needed. */
+            wipe_memory(result.password, sizeof(result.password));
+
+            if (auth_open_session(auth, err, sizeof(err)) != 0) {
+                if (err[0] != '\0') {
+                    set_status(status, sizeof(status), err);
+                }
+                else {
+                    set_status(status, sizeof(status), "Failed to open session");
+                }
+                auth_end(auth);
+                continue;
+            }
+
+            /* Leave ncurses mode while the session runs. */
+            ui_shutdown();
+
+            (void)launch_session(chosen, result.username, status, sizeof(status));
+
+            /* Close PAM session and restore UI. */
+            auth_end(auth);
+
+            if (ui_init() != 0) {
+                fprintf(stderr, "tuilogin: failed to restore terminal UI\n");
+                sessions_free(&sessions);
+                return 1;
+            }
+            /* Refresh session list in case sessions changed. */
+            sessions_free(&sessions);
+            if (sessions_discover(&sessions) != 0) {
+                sessions.items = NULL;
+                sessions.count = 0;
+                sessions.capacity = 0;
+            }
+        }
+    }
+
+    ui_shutdown();
+    sessions_free(&sessions);
+    return 0;
+}

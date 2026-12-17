@@ -1,0 +1,8 @@
+# Example PAM service configuration for TUI-Login.
+# Install as /etc/pam.d/tuilogin (adjust for your distribution).
+#
+# On many systems you can delegate to the system login stack:
+auth       include      login
+account    include      login
+password   include      login
+session    include      login

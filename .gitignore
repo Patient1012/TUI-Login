@@ -1,0 +1,28 @@
+# Build artifacts
+tuilogin
+*.o
+*.d
+*.out
+*.a
+*.so
+
+# Build directories
+/build/
+/bin/
+/obj/
+
+# Editor/OS
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Debug
+*.dSYM/
+vgcore.*
+core
+
+# Local config
+*.log
