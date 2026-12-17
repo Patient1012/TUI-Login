@@ -120,6 +120,11 @@ fail at `pam_start`, `pam_authenticate` (shadow password access), or
 `pam_open_session` depending on the system policy. This is expected during
 development: it is not a mock login screen.
 
+TUI-Login does not start an X server or Wayland compositor. It only executes the
+selected session command. When launched from an existing graphical session it
+inherits `DISPLAY`, `XAUTHORITY` and `WAYLAND_DISPLAY`; if none exists, the UI
+shows a status message instead of starting a session that will exit with code 1.
+
 Do not replace your existing display manager with this program until it has been tested carefully on your system.
 
 ## Project structure

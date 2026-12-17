@@ -88,6 +88,20 @@ static void build_env(const struct passwd *pw, const Session *session) {
     if (getenv("PATH") == NULL) {
         (void)setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
     }
+
+    /* When testing from an existing graphical session, inherit its display
+     * connection so an X11/Wayland client can connect. A real display manager
+     * would start its own display or allocate a VT instead. */
+    if (getenv("DISPLAY") != NULL && getenv("DISPLAY")[0] != '\0') {
+        (void)setenv("DISPLAY", getenv("DISPLAY"), 1);
+    }
+    if (getenv("XAUTHORITY") != NULL && getenv("XAUTHORITY")[0] != '\0') {
+        (void)setenv("XAUTHORITY", getenv("XAUTHORITY"), 1);
+    }
+    if (getenv("WAYLAND_DISPLAY") != NULL && getenv("WAYLAND_DISPLAY")[0] != '\0') {
+        (void)setenv("WAYLAND_DISPLAY", getenv("WAYLAND_DISPLAY"), 1);
+    }
+
     if (session != NULL) {
         if (session->type == SESSION_WAYLAND) {
             (void)setenv("XDG_SESSION_TYPE", "wayland", 1);
@@ -96,6 +110,23 @@ static void build_env(const struct passwd *pw, const Session *session) {
             (void)setenv("XDG_SESSION_TYPE", "x11", 1);
         }
     }
+}
+
+static int check_display_env(const Session *session, char *status, size_t status_size) {
+    if (session == NULL) {
+        return -1;
+    }
+    if (session->type == SESSION_WAYLAND && getenv("WAYLAND_DISPLAY") == NULL) {
+        set_status(status, status_size,
+                   "No Wayland display available; test from a VT or nested compositor");
+        return -1;
+    }
+    if (session->type == SESSION_X11 && getenv("DISPLAY") == NULL) {
+        set_status(status, status_size,
+                   "No X11 display available; start an X server or test from a VT");
+        return -1;
+    }
+    return 0;
 }
 
 #define MAX_EXEC_ARGS 64
@@ -194,6 +225,10 @@ static int launch_session(const Session *session, const char *username,
     exec_argc = split_exec(session->exec, exec_args, MAX_EXEC_ARGS);
     if (exec_argc < 0) {
         set_status(status, status_size, "Session command is invalid");
+        return -1;
+    }
+
+    if (check_display_env(session, status, status_size) != 0) {
         return -1;
     }
 
