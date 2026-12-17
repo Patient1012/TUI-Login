@@ -74,21 +74,102 @@ static void build_env(const struct passwd *pw, const Session *session) {
     }
 }
 
+#define MAX_EXEC_ARGS 64
+
+/*
+ * Split a desktop entry Exec line into argv without invoking a shell.
+ * Field codes (%f, %F, etc.) are removed because a display manager does not
+ * pass file arguments to desktop sessions. Double quotes are handled.
+ * Returns the number of arguments, or -1 on error.
+ */
+static int split_exec(const char *exec_line, char *argv[], int max_args) {
+    char buf[512];
+    char *p = buf;
+    int argc = 0;
+
+    if (exec_line == NULL || exec_line[0] == '\0') {
+        return -1;
+    }
+    snprintf(buf, sizeof(buf), "%s", exec_line);
+
+    while (*p != '\0' && argc < max_args - 1) {
+        char *arg_start;
+        char *arg_end;
+        int quoted = 0;
+
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        if (*p == '"') {
+            quoted = 1;
+            p++;
+        }
+        arg_start = p;
+        if (quoted) {
+            char *q = p;
+            while (*q != '\0' && *q != '"') {
+                q++;
+            }
+            arg_end = q;
+            if (*q == '"') {
+                *q = '\0';
+                p = q + 1;
+            }
+            else {
+                p = q;
+            }
+        }
+        else {
+            while (*p != '\0' && *p != ' ' && *p != '\t') {
+                p++;
+            }
+            arg_end = p;
+        }
+
+        /* Skip XDG field codes like %f/%F/%u/%U/%d/%D/%n/%N/%i/%c/%k. */
+        if (arg_end > arg_start && *arg_start == '%' && arg_end - arg_start == 2) {
+            char code = arg_start[1];
+            if (strchr("fFuUdDnNickvm", code) != NULL) {
+                continue;
+            }
+        }
+
+        argv[argc++] = arg_start;
+    }
+
+    if (argc == 0) {
+        return -1;
+    }
+    argv[argc] = NULL;
+    return argc;
+}
+
 /*
  * Launch the selected session as the authenticated user.
  * Returns 0 if the session process was launched and reaped, -1 on error.
  * This is a minimal implementation: it forks, drops privileges, and execs
- * the session command via the user's shell. A full display manager would
- * also handle VT allocation and logind session registration.
+ * the command from the desktop entry without using a shell. A full display
+ * manager would also handle VT allocation and logind session registration.
  */
 static int launch_session(const Session *session, const char *username,
                           char *status, size_t status_size) {
     struct passwd *pw;
     pid_t pid;
     int wstatus;
+    char *exec_args[MAX_EXEC_ARGS];
+    int exec_argc;
 
     if (session == NULL || username == NULL) {
         set_status(status, status_size, "No session selected");
+        return -1;
+    }
+
+    exec_argc = split_exec(session->exec, exec_args, MAX_EXEC_ARGS);
+    if (exec_argc < 0) {
+        set_status(status, status_size, "Session command is invalid");
         return -1;
     }
 
@@ -106,7 +187,6 @@ static int launch_session(const Session *session, const char *username,
 
     if (pid == 0) {
         /* Child: create a new session and drop privileges. */
-        const char *shell;
         (void)setsid();
 
         if (chdir(pw->pw_dir ? pw->pw_dir : "/") != 0) {
@@ -120,10 +200,8 @@ static int launch_session(const Session *session, const char *username,
             _exit(127);
         }
 
-        shell = (pw->pw_shell && pw->pw_shell[0]) ? pw->pw_shell : "/bin/sh";
-        /* Exec the session command from the trusted desktop entry via the shell.
-         * The command is not user-controlled input. */
-        execl(shell, shell, "-l", "-c", session->exec, (char *)NULL);
+        /* Exec directly; no shell involved. */
+        execvp(exec_args[0], exec_args);
         _exit(127);
     }
 
