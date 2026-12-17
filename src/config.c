@@ -1,3 +1,11 @@
+/*
+ * Username persistence. Only the last successfully authenticated username is
+ * saved, under $XDG_STATE_HOME/tuilogin, $HOME/.local/state/tuilogin, or
+ * /var/lib/tuilogin as a fallback. The file is created with mode 0600 and
+ * contains no authentication data. Missing or malformed files are treated as
+ * "no saved username".
+ */
+
 #include "config.h"
 
 #include <errno.h>
@@ -120,6 +128,8 @@ int config_load_username(char *buf, size_t buf_size) {
 }
 
 int config_save_username(const char *username) {
+    /* Write to a temporary file and rename it into place so a crash cannot
+     * leave a half-written username file. */
     char dir[PATH_MAX];
     char path[PATH_MAX];
     char tmp[PATH_MAX];

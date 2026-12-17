@@ -1,3 +1,18 @@
+/*
+ * Application control flow:
+ *
+ * 1. Discover XDG desktop sessions and load the saved username.
+ * 2. Show the ncurses UI and wait for the user to submit credentials.
+ * 3. Authenticate through PAM. No password checking happens here.
+ * 4. On success, open the PAM session, leave ncurses mode and fork.
+ * 5. The child drops root privileges and execs the selected desktop session.
+ * 6. The parent waits for that session, then closes the PAM session and
+ *    restores the login UI.
+ *
+ * This file intentionally contains the only privileged process-management
+ * code. The UI, session discovery and config modules never need root.
+ */
+
 #include "auth.h"
 #include "config.h"
 #include "sessions.h"
@@ -38,6 +53,10 @@ static int drop_privileges(const struct passwd *pw) {
     if (pw == NULL) {
         return -1;
     }
+    /*
+     * Order matters: supplementary groups are reset before gid/uid. Once uid
+     * is changed, these calls are no longer permitted when starting as root.
+     */
     if (initgroups(pw->pw_name, pw->pw_gid) != 0) {
         return -1;
     }
@@ -184,6 +203,11 @@ static int launch_session(const Session *session, const char *username,
         return -1;
     }
 
+    /*
+     * Fork before dropping privileges. The parent remains privileged only to
+     * manage the PAM session and wait for the child; the desktop session runs
+     * as the authenticated user, never as root.
+     */
     pid = fork();
     if (pid < 0) {
         set_status(status, status_size, "Failed to fork session process");
@@ -267,6 +291,8 @@ int main(void) {
     }
 
     for (;;) {
+        /* A failed login keeps the same status message visible until the next
+         * successful attempt; ui_run() clears it when the user starts typing. */
         action = ui_run(&sessions, &result, saved_username, status[0] ? status : NULL);
         if (action == UI_ACTION_QUIT) {
             break;
@@ -288,6 +314,11 @@ int main(void) {
                 continue;
             }
 
+            /*
+             * "tuilogin" is the PAM service name. The system must provide an
+             * /etc/pam.d/tuilogin stack (see tuilogin.pam); without it PAM
+             * refuses to start even if the username/password are correct.
+             */
             if (auth_begin("tuilogin", result.username, result.password, &auth, err, sizeof(err)) != 0) {
                 if (err[0] != '\0') {
                     set_status(status, sizeof(status), err);

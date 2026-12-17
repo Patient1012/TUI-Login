@@ -1,3 +1,13 @@
+/*
+ * ncurses layer. This module owns terminal state and keyboard handling only.
+ * It never calls PAM and does not know how passwords are verified; it simply
+ * returns the entered username/password to main.c after Enter.
+ *
+ * Terminal settings installed by ui_init() are restored by ui_shutdown().
+ * SIGINT/SIGTERM set a flag so the main loop exits through ui_shutdown()
+ * rather than leaving the terminal in raw/cbreak mode.
+ */
+
 #include "ui.h"
 
 #include <ctype.h>
@@ -403,6 +413,12 @@ UiAction ui_run(const SessionList *sessions, UiResult *result,
             continue;
         }
 
+        /*
+         * Input model: Tab/Shift+Tab move focus among the four fields. While
+         * focused on Session, arrows cycle through discovered entries.
+         * Elsewhere, arrows move focus. Enter submits only from this module;
+         * authentication happens after ui_run() returns to main.c.
+         */
         if (ch == 27) {
             /* Escape */
             return UI_ACTION_QUIT;

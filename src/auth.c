@@ -1,3 +1,13 @@
+/*
+ * PAM wrapper. All password verification is delegated to the system PAM
+ * stack. The password supplied by the UI is only copied into PAM responses;
+ * it is never logged, written to disk, or used for a custom comparison.
+ *
+ * Authentication (auth_begin) is deliberately separate from session creation
+ * (auth_open_session) so main.c can start the desktop process between them and
+ * tear the PAM session down when that process exits.
+ */
+
 #include "auth.h"
 
 #include <security/pam_appl.h>
@@ -33,6 +43,11 @@ static void wipe_string(char *s) {
 static int pam_conv_cb(int num_msg, const struct pam_message **msg,
                        struct pam_response **resp, void *appdata_ptr) {
     AuthCreds *creds = (AuthCreds *)appdata_ptr;
+    /*
+     * PAM calls this callback when a module asks for input. echo-off prompts
+     * receive the password; echo-on prompts receive the username. Other
+     * message types (information/errors) need no response.
+     */
     struct pam_response *replies;
 
     if (num_msg <= 0 || msg == NULL || resp == NULL) {
@@ -130,6 +145,7 @@ int auth_begin(const char *service, const char *username, const char *password,
         return -1;
     }
 
+    /* pam_authenticate verifies the password using /etc/pam.d/<service>. */
     r = pam_authenticate(pamh, 0);
     if (r != PAM_SUCCESS) {
         set_err(err, err_size, pam_strerror(pamh, r));
@@ -137,6 +153,7 @@ int auth_begin(const char *service, const char *username, const char *password,
         return -1;
     }
 
+    /* Account management checks expiry, locked accounts, access rules, etc. */
     r = pam_acct_mgmt(pamh, 0);
     if (r != PAM_SUCCESS) {
         set_err(err, err_size, pam_strerror(pamh, r));

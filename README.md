@@ -76,9 +76,34 @@ make clean
 ## PAM Configuration
 
 TUI-Login uses the PAM service name `tuilogin`. Install `tuilogin.pam` as
-`/etc/pam.d/tuilogin` (or adjust the `auth_begin` service name in `src/main.c`).
-Never add passwords to configuration files; authentication is delegated entirely
-to PAM.
+`/etc/pam.d/tuilogin` (or adjust the service name passed to `auth_begin` in
+`src/main.c`). Never add passwords to configuration files; authentication is
+delegated entirely to PAM.
+
+Without that file, PAM refuses to start the service and login fails even with
+correct credentials (`PAM start failed` or a similar message in the UI).
+
+## How it works
+
+```text
+sessions.c  reads /usr/share/{wayland,x}-sessions/*.desktop
+config.c    loads/saves only the last username
+ui.c        draws the ncurses screen and collects input (password is masked)
+main.c      orchestrates the login flow
+auth.c      asks PAM to verify the credentials and manage the session
+```
+
+On submit, `main.c` calls `auth_begin()`; PAM reads the active
+`/etc/pam.d/tuilogin` stack and performs password verification and account
+checks. After success it calls `auth_open_session()` to establish credentials
+and open the PAM session, forks, drops privileges to the authenticated user in
+the child, and executes the `Exec=` command from the selected desktop entry
+directly (no shell string is built from user input). The parent waits for the
+session to exit, then closes the PAM session and restores the TUI.
+
+For systems where `pam_systemd.so` is in the PAM session stack, it can register
+a logind session and export variables such as `XDG_SESSION_ID` and
+`XDG_RUNTIME_DIR`; `auth_apply_env()` copies those into the launched session.
 
 ## Development / Testing
 
@@ -88,7 +113,12 @@ Run the binary from a terminal during development:
 ./tuilogin
 ```
 
-**Note:** Full authentication and session launching require appropriate system permissions and a valid PAM configuration. During early development the application may use mock authentication or incomplete session integration; such limitations will be documented as they exist.
+**Note:** The login password must be checked by PAM, so practical use requires
+running the program with the privileges needed by the active PAM modules and a
+valid PAM service file. Running `./tuilogin` as an ordinary desktop user may
+fail at `pam_start`, `pam_authenticate` (shadow password access), or
+`pam_open_session` depending on the system policy. This is expected during
+development: it is not a mock login screen.
 
 Do not replace your existing display manager with this program until it has been tested carefully on your system.
 

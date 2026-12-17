@@ -1,3 +1,10 @@
+/*
+ * XDG desktop-session discovery. A "session" here is a .desktop file in
+ * /usr/share/wayland-sessions or /usr/share/xsessions. We read only Name= and
+ * Exec= from the [Desktop Entry] group; the system owns these files, so no
+ * desktop environment is hardcoded in this program.
+ */
+
 #include "sessions.h"
 
 #include <dirent.h>
@@ -47,6 +54,8 @@ static void copy_str(char *dst, size_t dst_size, const char *src) {
 
 static int parse_desktop_file(const char *path, SessionType type, Session *out) {
     FILE *f = fopen(path, "r");
+    /* Minimal parser: skip comments/other groups, collect the friendly Name
+     * and the Exec command, and reject entries marked Hidden or NoDisplay. */
     char line[512];
     int in_desktop_entry = 0;
     int have_name = 0;
@@ -178,7 +187,8 @@ int sessions_discover(SessionList *list) {
     list->count = 0;
     list->capacity = 0;
 
-    /* Scan Wayland sessions first, then X11. */
+    /* Scan Wayland sessions first, then X11, preserving directory order from
+     * readdir(). The order is what the user cycles through with arrow keys. */
     if (scan_dir(list, "/usr/share/wayland-sessions", SESSION_WAYLAND) != 0) {
         sessions_free(list);
         return -1;
